@@ -65,6 +65,7 @@ Without a key, the console reads the public demo feed over SSE. `EventSource` ca
 - `Idempotency-Key` is optional on the API. The console sends one on `POST`, `PUT`, and `PATCH`.
 - Vendor `Retry-After` waits are capped (30 seconds inside the HTTP client, 5 minutes before a job is requeued). A vendor body larger than 1 MiB is rejected.
 - OpenAI and Anthropic connectors ingest organization cost payloads. They are not a full substitute for those vendors' billing exports.
+- CORS allows one browser origin. The local default is `http://localhost:3000`. Opening the console at `http://127.0.0.1:3000` is a different origin, and the browser blocks those API calls.
 
 ## What is running
 
