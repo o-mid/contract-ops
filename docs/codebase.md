@@ -16,9 +16,9 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `.env.example` is the same local settings for a process you start on the host. `DATABASE_URL` there uses `localhost`. Compose rewrites the host to `postgres` for the containers.
 
-`Makefile` runs `make test` (Go tests, then `npm run check`), `make lint` (golangci-lint v2.13.2, installed into `bin/`), `make up`, `make down`, and `make new-connector`.
+`Makefile` runs `make test` (Go tests, then the Next lint/typecheck/build, then `npm run check`), `make lint` (golangci-lint v2.13.2, installed into `bin/`), `make up`, `make down`, and `make new-connector`.
 
-`.github/workflows/ci.yml` has two jobs. `web` is Node 20, `npm ci`, `npm run check`. `api` is Postgres 16, then `gencatalog -check`, an `oapi-codegen` regenerate with `git diff --exit-code`, goose `up`, `down`, `down`, `up`, `go test`, and golangci-lint. `DATABASE_URL` and `TEST_DATABASE_URL` both point at the CI database.
+`.github/workflows/ci.yml` has four jobs. `web` is Node 20 in `web/`: `npm ci`, lint, typecheck, and `next build`. `web-legacy` is Node 20 at the repo root and `npm run check`. `e2e` starts Postgres 16 and runs Playwright. `api` is Postgres 16, then `gencatalog -check`, an `oapi-codegen` regenerate with `git diff --exit-code`, goose `up`, `down`, `down`, `up`, `go test`, and golangci-lint. `DATABASE_URL` and `TEST_DATABASE_URL` both point at the CI database.
 
 `package.json` holds the console scripts. `npm run check` is eslint, then vitest, then `tsc -b` and the Vite build. `npm run screenshots` drives Playwright against a running dev server. Runtime dependencies include React 18.3, TanStack Query, Lucide icons, and Tailwind (via PostCSS). Node 18 is the floor this repo declares. CI uses 20.
 
@@ -56,7 +56,7 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `src/app/App.tsx` wires navigation, deferred filters, and a single `useEvents` instance for the shell live indicator.
 
-`src/app/useEvents.ts` owns the `EventSource` lifecycle, optional cursor pagination, and retry.
+`src/app/useEvents.ts` owns the `EventSource` lifecycle, optional cursor pagination, and retry. With a saved key it polls `GET /v1/events` instead, because `EventSource` cannot send `Authorization`.
 
 `src/app/App.test.tsx` mocks `EventSource` for the activity view. Five tests.
 
@@ -102,6 +102,10 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `api/migrations/00005_sync.sql` creates `sync_jobs`, `sync_cursors`, and `raw_batches`, including the unique indexes that keep one running job per connection and one active scheduled job per connection. `payload_hash` is unique per connection. The comments in that file are the constraint list. Read them with `internal/sync`.
 
+`api/migrations/00006_cost_rows.sql` stores normalized billing rows written when a sync page commits.
+
+`api/migrations/00007_activity_workspace.sql` adds `workspace_id` to `activity_events` and backfills it from `connections`. Demo fixtures leave that column null.
+
 ## Platform
 
 `api/internal/platform/config/config.go` parses the environment and fails closed. `config_test.go` covers defaults, overrides, a missing or non-postgres `DATABASE_URL`, rejected values such as port 0, and a bootstrap key that is too short.
@@ -112,7 +116,7 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `api/internal/platform/migrate/migrate.go` sets up goose against the embedded filesystem and exposes `Up` and `Down`.
 
-`api/internal/platform/ready/ready.go` is the `/readyz` check. `ready_test.go` asserts the latest embedded version. Today that number is 5.
+`api/internal/platform/ready/ready.go` is the `/readyz` check. `ready_test.go` asserts the latest embedded version. Today that number is 7.
 
 `api/internal/platform/httpx/middleware.go` is request id, CORS, access log, recover, body limit, and timeout. The timeout wrapper's `skip` function is how the event stream stays open. `middleware_test.go` covers request ids, recovery, CORS, and that skip.
 
@@ -124,7 +128,7 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `api/internal/platform/telemetry/metrics.go` is the private registry and the middleware. The status recorder forwards `Flush`.
 
-`api/internal/platform/auth/auth.go` hashes keys, seeds `ws_local`, and skips the public paths listed in the architecture notes. `WithWorkspace` is exported so tests can put a workspace on a context. `auth_test.go` checks that the event feed stays open and that another route requires a known key. `store_test.go` is the Postgres test for bootstrap and resolve. It creates `contract_ops_auth_test` and drops it. It skips when `TEST_DATABASE_URL` is unset.
+`api/internal/platform/auth/auth.go` hashes keys, seeds `ws_local`, and skips the public paths listed in the architecture notes. A key on the event feed is optional and, when present, is resolved onto the request. `WithWorkspace` is exported so tests can put a workspace on a context. `auth_test.go` checks that the event feed stays open without a key, that a key on the feed is resolved, and that another route requires a known key. `store_test.go` is the Postgres test for bootstrap and resolve. It creates `contract_ops_auth_test` and drops it. It skips when `TEST_DATABASE_URL` is unset.
 
 `api/internal/platform/idempotency/idempotency.go` is claim, complete, release, and the middleware that buffers the response. `idempotency_test.go` and `store_test.go` use `contract_ops_idem_test`. Same key and body replays. A different body conflicts. An in-progress claim conflicts.
 
@@ -168,7 +172,7 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `api/internal/connectors/registry.go` is the kind map and `Disabled`. `registry_test.go` checks lookup and a disabled verify.
 
-`api/internal/connectors/httpclient/client.go` retries 429 and 5xx. `client_test.go` checks `Retry-After` and that a 200 stops the loop.
+`api/internal/connectors/httpclient/client.go` retries 429 and 5xx, caps `Retry-After`, and reads a vendor body up to 1 MiB. `client_test.go` checks `Retry-After`, the cap, an oversized body, and that a 200 stops the loop.
 
 `api/internal/connectors/fakevendor/fakevendor.go` embeds `testdata/record.json` and implements the fault document. `fakevendor_test.go` compares `Normalize` with `testdata/golden.json`, and checks drift, 429, and 500.
 
@@ -182,14 +186,14 @@ This is a map of the tree as it is, one file at a time. Generated files say wher
 
 `api/internal/sync/store.go` is enqueue, claim, heartbeat, cancel, commit, quarantine, retry, and fail. `Claim` is the `SKIP LOCKED` query plus the per-connection advisory lock. `Quarantine` does not write `sync_cursors`. `CommitPage` writes the batch and the cursor in one transaction.
 
-`api/internal/sync/runner.go` is `Execute`: pause cancels, drift quarantines, a rejected credential fails, a rate limit retries, success commits. `hashPage` is the raw-batch identity.
+`api/internal/sync/runner.go` is `Execute`: pause cancels, drift quarantines, a rejected credential fails, a rate limit retries, success commits. While `Execute` runs it heartbeats the job lease. `hashPage` is the raw-batch identity.
 
 `api/internal/sync/scheduler.go` is the leader lock and the enqueue interval.
 
 `api/internal/sync/handler.go` is backfill and cancel. Backfill refuses a range that is empty or longer than 366 days.
 
-`api/internal/sync/runner_test.go` is the Postgres proof, database `contract_ops_sync_test`: one batch under three runners, drift leaves the watermark, a three-day backfill stays serial, and a 429 then a success is one batch.
+`api/internal/sync/runner_test.go` is the Postgres proof, database `contract_ops_sync_test`: one batch under three runners, drift leaves the watermark, a three-day backfill stays serial, a 429 then a success is one batch, and a slow fetch keeps its lease.
 
 ## What is not in this tree
 
-Normalized cost rows are not stored. OpenAI and Anthropic have no vendor calls. The console has no connection or sync screens. Railway is not running a worker. Those are the edges of the current code, not stubs hiding in a handler that returns 501.
+There is no inbound webhook receiver. `/metrics` has no auth. API keys are unsalted SHA-256 hashes. Those are the edges of the current code, not stubs hiding in a handler that returns 501.
