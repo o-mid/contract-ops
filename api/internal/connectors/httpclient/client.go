@@ -14,6 +14,12 @@ import (
 
 const defaultMaxAttempts = 3
 
+// MaxRetryAfter is the longest wait this client will honor from Retry-After.
+const MaxRetryAfter = 30 * time.Second
+
+// MaxBodyBytes is the largest vendor response this process will keep.
+const MaxBodyBytes = 1 << 20
+
 type Client struct {
 	HTTP        *http.Client
 	MaxAttempts int
@@ -83,7 +89,11 @@ func retryAfter(raw string) time.Duration {
 	if err != nil || seconds < 0 {
 		return time.Second
 	}
-	return time.Duration(seconds) * time.Second
+	wait := time.Duration(seconds) * time.Second
+	if wait > MaxRetryAfter {
+		return MaxRetryAfter
+	}
+	return wait
 }
 
 func jitter(wait time.Duration) time.Duration {
@@ -109,6 +119,34 @@ func Discard(body io.ReadCloser) {
 	if body == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, MaxBodyBytes+1))
 	_ = body.Close()
+}
+
+// ReadBody reads a vendor response up to MaxBodyBytes and closes the body.
+func ReadBody(body io.ReadCloser) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	defer func() { _ = body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(body, MaxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxBodyBytes {
+		return nil, fmt.Errorf("vendor response exceeds %d bytes", MaxBodyBytes)
+	}
+	return data, nil
+}
+
+// CapRetryAfter keeps a parsed Retry-After inside limit. A zero or negative
+// wait becomes one second. A wait above the limit becomes the limit.
+func CapRetryAfter(wait, limit time.Duration) time.Duration {
+	if wait <= 0 {
+		return time.Second
+	}
+	if limit > 0 && wait > limit {
+		return limit
+	}
+	return wait
 }
