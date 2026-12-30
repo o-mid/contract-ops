@@ -167,6 +167,46 @@ func TestBackfillChunksStaySerial(t *testing.T) {
 	}
 }
 
+func TestHeartbeatKeepsASlowFetchFromBeingReclaimed(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	connectionID := seedConnection(t, ctx, pool, "healthy")
+	jobs := NewStore(pool)
+	start := time.Date(2026, 7, 5, 0, 0, 0, 0, time.UTC)
+	job, err := jobs.Enqueue(ctx, Job{
+		ConnectionID: connectionID,
+		WorkspaceID:  auth.LocalWorkspaceID,
+		Kind:         "backfill",
+		WindowStart:  start,
+		WindowEnd:    start.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := 300 * time.Millisecond
+	claimed, ok, err := jobs.Claim(ctx, lease)
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("claim = %+v %v %v", claimed, ok, err)
+	}
+
+	runner := testRunner(t, pool, &scriptConnector{pause: 900 * time.Millisecond})
+	runner.Lease = lease
+	done := make(chan error, 1)
+	go func() { done <- runner.Execute(ctx, claimed) }()
+
+	time.Sleep(500 * time.Millisecond)
+	_, stolen, err := jobs.Claim(ctx, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stolen {
+		t.Fatal("another runner claimed a job whose lease should still be held")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRateLimitRetriesWithoutASecondBatch(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
