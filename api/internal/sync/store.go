@@ -440,8 +440,9 @@ func insertEvent(ctx context.Context, tx pgx.Tx, connectionID, eventType string)
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO activity_events (id, source, type, status, occurred_at, correlation_id, connection_id)
-		VALUES ($1, 'sync', $2, $3, now(), $4, $4)`,
+		INSERT INTO activity_events (id, source, type, status, occurred_at, correlation_id, connection_id, workspace_id)
+		SELECT $1, 'sync', $2, $3, now(), $4, $4, workspace_id
+		FROM connections WHERE id = $4`,
 		id, eventType, string(events.StatusProcessed), connectionID)
 	return err
 }

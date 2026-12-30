@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/o-mid/contract-ops/api/internal/events"
+	"github.com/o-mid/contract-ops/api/internal/platform/auth"
 	"github.com/o-mid/contract-ops/api/internal/platform/httpx"
 	"github.com/o-mid/contract-ops/api/internal/platform/problem"
 )
@@ -214,13 +215,34 @@ func eventQuery(writer http.ResponseWriter, request *http.Request) (events.Query
 		return events.Query{}, false
 	}
 
+	text := request.URL.Query().Get("q")
+	if len(text) > 200 {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{
+			"error": "q is too long",
+		})
+		return events.Query{}, false
+	}
+
+	cursor := request.URL.Query().Get("cursor")
+	if len(cursor) > 512 {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{
+			"error": "cursor is too long",
+		})
+		return events.Query{}, false
+	}
+
 	return events.Query{
-		Text:         request.URL.Query().Get("q"),
+		Text:         text,
 		Status:       status,
 		ConnectionID: connectionID,
-		Cursor:       request.URL.Query().Get("cursor"),
+		Cursor:       cursor,
 		Limit:        limit,
+		WorkspaceID:  authWorkspace(request),
 	}, true
+}
+
+func authWorkspace(request *http.Request) string {
+	return auth.WorkspaceID(request.Context())
 }
 
 func parseLimit(raw string) (int, error) {

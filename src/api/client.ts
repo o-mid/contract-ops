@@ -62,6 +62,10 @@ export async function apiRequest<T>(
     requestHeaders["Content-Type"] = "application/json";
   }
 
+  if (isMutating(method) && !requestHeaders["Idempotency-Key"]) {
+    requestHeaders["Idempotency-Key"] = newIdempotencyKey();
+  }
+
   const response = await fetch(url, {
     method,
     headers: requestHeaders,
@@ -88,4 +92,15 @@ export async function apiRequest<T>(
   }
 
   return (await response.json()) as T;
+}
+
+function isMutating(method: string): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH";
+}
+
+function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `idemp_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }

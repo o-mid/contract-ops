@@ -1,20 +1,21 @@
 # Architecture
 
-Contract Ops has two processes that share one Postgres database, and a static console that only reads the activity feed.
+Contract Ops has two processes that share one Postgres database, and a console that reads the activity feed and, with a workspace key, the connection and cost routes.
 
 The API accepts HTTP, seals credentials, and records work. The worker is the only process that calls a connector's `Fetch`. Several API replicas can serve the feed. Several workers can claim jobs. One scheduler, chosen with a Postgres advisory lock, is allowed to enqueue the periodic jobs.
 
 ```text
 browser
-  EventSource  GET /v1/events/stream
+  no key: EventSource  GET /v1/events/stream     demo fixtures
+  key:    poll         GET /v1/events            fixtures + this workspace
        |
        v
 api  ---- activity_events ---- LISTEN/NOTIFY (empty payload)
        |
-       +---- connections, credentials, sync_jobs
+       +---- connections, credentials, sync_jobs, cost_rows
                 |
                 v
-worker  claims a job, opens the secret, Fetch, Normalize
+worker  claims a job, heartbeats the lease, opens the secret, Fetch, Normalize
                 |
                 +---- raw_batches + cost_rows + sync_cursors, or a quarantined batch
 ```
@@ -63,11 +64,13 @@ The demo generator appends the pending fixtures every 5 seconds and stops at `Ma
 
 `internal/events.Store` is the in-memory feed. Unit tests use it. The running API uses `activity.Store`, which implements the same `Feed` interface.
 
-The console opens one `EventSource` per filter change. `useDeferredValue` keeps typing from reconnecting on every key. The stream payload is checked at runtime: `total` has to be a finite non-negative number, `events` an array, and each status one of `processed`, `pending`, `failed`. `nextCursor` is kept for optional “load older” requests on `GET /v1/events`. Authenticated routes use a bearer key from browser storage; the feed stays public because `EventSource` cannot send `Authorization`. Loading is shown when the filters change, not on every SSE tick.
+Demo fixtures leave `workspace_id` null. Connection and sync events store the owning workspace. An unauthenticated list returns only rows with a null workspace. A resolved key also returns that workspace's rows. A key for another workspace does not.
+
+Without a key, the console opens one `EventSource` per filter change. `EventSource` cannot send `Authorization`, so a saved key switches the console to polling `GET /v1/events` with that key. `useDeferredValue` keeps typing from reconnecting on every key. The stream payload is checked at runtime: `total` has to be a finite non-negative number, `events` an array, and each status one of `processed`, `pending`, `failed`. `nextCursor` is kept for optional “load older” requests on `GET /v1/events`. Loading is shown when the filters change, not on every SSE tick.
 
 ## Auth and idempotency
 
-Public paths are `/healthz`, `/readyz`, `/metrics`, `/v1/events`, and `/v1/events/stream`. Anything else needs a bearer token.
+Public paths are `/healthz`, `/readyz`, `/metrics`, `/v1/events`, and `/v1/events/stream`. Anything else needs a bearer token. A bearer token on the event feed is optional. When present, it is resolved so the handler can include that workspace. An unknown key on the feed returns 401.
 
 The token is hashed with SHA-256. The hash is what `api_keys` stores, plus the first 8 characters as a prefix for display. A unique index on the hash covers rows where `revoked_at` is null. `BOOTSTRAP_API_KEY` seeds workspace `ws_local`, named "Local", when that hash is not already present. There is no user table.
 
@@ -110,7 +113,7 @@ The registry maps kind to connector. `Disabled` is a registered connector that r
 
 `fakevendor` is the connector demos and tests use. Any non-empty secret verifies. A JSON secret is a fault document: `latency` (a Go duration), `status` 429 or 500, `retryAfter` in seconds, `drift` (the fixture's `service` field is renamed `service_v2`), and `restate`. Drift comes back as an error with `SchemaDrift()`. Rate limit and 5xx come back as an error with `Code()` and `GetRetryAfter()`.
 
-`httpclient` retries 429 and 5xx, up to 3 attempts by default, honors `Retry-After`, and adds jitter. `fakevendor` does not need it. A real vendor connector would.
+`httpclient` retries 429 and 5xx, up to 3 attempts by default, honors `Retry-After`, and adds jitter. A `Retry-After` longer than 30 seconds is treated as 30 seconds. Response bodies are read up to 1 MiB. `fakevendor` does not use this client. OpenAI and Anthropic do.
 
 `make new-connector NAME=acme` copies the scaffold with `sed` and refuses to overwrite an existing directory.
 
@@ -126,7 +129,7 @@ Three partial unique indexes matter:
 - One `scheduled` job in `queued` or `running` per connection.
 - One `queued` or `running` job per connection, kind, and window. Enqueue of a duplicate window returns the job already there.
 
-`Claim` takes a due row with `FOR UPDATE SKIP LOCKED`. Due means `queued` and `next_run_at` in the past, or `running` with `lease_until` already past (a worker that died). It then takes `pg_advisory_xact_lock` on `hashtext(connection_id)` and looks again for a different live running job on that connection. If one exists, the claim commits without taking the job. Otherwise it marks the row running, increments `attempt`, and sets `lease_until` to now plus the lease. The runner's lease defaults to 30 seconds. `Heartbeat` extends it, and fails when the row is no longer running.
+`Claim` takes a due row with `FOR UPDATE SKIP LOCKED`. Due means `queued` and `next_run_at` in the past, or `running` with `lease_until` already past (a worker that died). It then takes `pg_advisory_xact_lock` on `hashtext(connection_id)` and looks again for a different live running job on that connection. If one exists, the claim commits without taking the job. Otherwise it marks the row running, increments `attempt`, and sets `lease_until` to now plus the lease. The runner's lease defaults to 30 seconds. `Execute` heartbeats the lease while the fetch is in flight, so a vendor call that outlives 30 seconds is not claimed by another runner. `Heartbeat` fails when the row is no longer running.
 
 The scheduler holds `pg_try_advisory_lock` on `hashtext('contract-ops-sync-scheduler')` for the life of its connection. The process that does not get the lock waits for shutdown. The leader calls `EnqueueScheduled` on an interval (default one minute) and unlocks on the way out. That enqueue selects `healthy` connections only. The window is the high watermark, or `now - lookback` when there is no cursor. Lookback defaults to 24 hours. The stream name is `usage`.
 
@@ -138,7 +141,7 @@ Outcomes:
 
 - Schema drift: insert a quarantined `raw_batches` row, mark the job `quarantined` with `schema_drift`, set the connection to `degraded` unless it is paused, write an activity event `sync.quarantined`. `sync_cursors` is not updated. `Retry` is not called, so the attempt count is not spent on a loop.
 - `ErrRejected`: fail immediately with `auth_invalid`.
-- A rate-limit or vendor error that exposes `Code()` and `GetRetryAfter()`: requeue. The wait is `time.Second << attempt`, capped at 5 minutes, or `Retry-After` when that is longer. When `attempt` has reached `max_attempts` (default 5), the job fails.
+- A rate-limit or vendor error that exposes `Code()` and `GetRetryAfter()`: requeue. The wait is `time.Second << attempt`, capped at 5 minutes, or `Retry-After` when that is longer. The wait itself is also capped at 5 minutes. When `attempt` has reached `max_attempts` (default 5), the job fails.
 - Anything else from fetch: the same retry path with `vendor_unavailable`.
 - Success: one transaction inserts the raw batch (`ON CONFLICT (connection_id, payload_hash) DO NOTHING`), upserts the cursor with `high_watermark = GREATEST(...)`, marks the job succeeded, and sets the connection `healthy` unless it is paused. The activity event is `sync.succeeded`.
 

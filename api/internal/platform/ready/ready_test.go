@@ -7,7 +7,7 @@ func TestLatestMatchesEmbeddedMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if latest != 6 {
-		t.Fatalf("latest = %d, want 6", latest)
+	if latest != 7 {
+		t.Fatalf("latest = %d, want 7", latest)
 	}
 }

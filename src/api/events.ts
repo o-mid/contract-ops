@@ -110,12 +110,17 @@ export async function getEvents(
   apiBaseUrl: string,
   filters: EventFilters,
   cursor?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  apiKey?: string
 ): Promise<EventPage> {
   const url = eventsPageUrl(apiBaseUrl, filters, cursor);
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (apiKey?.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
 
   const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+    headers,
     signal
   });
 

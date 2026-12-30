@@ -64,6 +64,7 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 		status = ""
 	}
 	text := strings.TrimSpace(query.Text)
+	workspaceID := query.WorkspaceID
 
 	const countSQL = `
 		SELECT count(*)
@@ -76,15 +77,19 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 		    OR strpos(lower(source), lower($3)) > 0
 		    OR strpos(lower(type), lower($3)) > 0
 		    OR strpos(lower(correlation_id), lower($3)) > 0
+		  )
+		  AND (
+		    workspace_id IS NULL
+		    OR ($4 <> '' AND workspace_id = $4)
 		  )`
 
 	var total int
-	if err := s.pool.QueryRow(ctx, countSQL, status, query.ConnectionID, text).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, countSQL, status, query.ConnectionID, text, workspaceID).Scan(&total); err != nil {
 		return events.Page{}, fmt.Errorf("count filtered events: %w", err)
 	}
 
 	const listSQL = `
-		SELECT id, source, type, status, occurred_at, correlation_id, COALESCE(connection_id, '')
+		SELECT id, source, type, status, occurred_at, correlation_id, COALESCE(connection_id, ''), COALESCE(workspace_id, '')
 		FROM activity_events
 		WHERE ($1 = '' OR status = $1)
 		  AND ($2 = '' OR connection_id = $2)
@@ -96,13 +101,17 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 		    OR strpos(lower(correlation_id), lower($3)) > 0
 		  )
 		  AND (
-		    $4::timestamptz IS NULL
-		    OR (occurred_at, id) < ($4::timestamptz, $5::text)
+		    workspace_id IS NULL
+		    OR ($4 <> '' AND workspace_id = $4)
+		  )
+		  AND (
+		    $5::timestamptz IS NULL
+		    OR (occurred_at, id) < ($5::timestamptz, $6::text)
 		  )
 		ORDER BY occurred_at DESC, id DESC
-		LIMIT $6`
+		LIMIT $7`
 
-	rows, err := s.pool.Query(ctx, listSQL, status, query.ConnectionID, text, cursorTime, cursorID, limit)
+	rows, err := s.pool.Query(ctx, listSQL, status, query.ConnectionID, text, workspaceID, cursorTime, cursorID, limit)
 	if err != nil {
 		return events.Page{}, fmt.Errorf("list events: %w", err)
 	}
@@ -120,6 +129,7 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 			&event.OccurredAt,
 			&event.CorrelationID,
 			&event.ConnectionID,
+			&event.WorkspaceID,
 		); err != nil {
 			return events.Page{}, fmt.Errorf("scan event: %w", err)
 		}
@@ -147,8 +157,12 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 			    OR strpos(lower(type), lower($3)) > 0
 			    OR strpos(lower(correlation_id), lower($3)) > 0
 			  )
-			  AND (occurred_at, id) < ($4::timestamptz, $5::text)`,
-			status, query.ConnectionID, text, last.OccurredAt, last.ID,
+			  AND (
+			    workspace_id IS NULL
+			    OR ($4 <> '' AND workspace_id = $4)
+			  )
+			  AND (occurred_at, id) < ($5::timestamptz, $6::text)`,
+			status, query.ConnectionID, text, workspaceID, last.OccurredAt, last.ID,
 		).Scan(&remaining); err != nil {
 			return events.Page{}, fmt.Errorf("count remaining events: %w", err)
 		}
@@ -162,8 +176,8 @@ func (s *Store) List(ctx context.Context, query events.Query) (events.Page, erro
 
 func (s *Store) Append(ctx context.Context, event events.Event) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO activity_events (id, source, type, status, occurred_at, correlation_id, connection_id)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
+		INSERT INTO activity_events (id, source, type, status, occurred_at, correlation_id, connection_id, workspace_id)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''))
 		ON CONFLICT (id) DO NOTHING`,
 		event.ID,
 		event.Source,
@@ -172,6 +186,7 @@ func (s *Store) Append(ctx context.Context, event events.Event) (bool, error) {
 		event.OccurredAt.UTC(),
 		event.CorrelationID,
 		event.ConnectionID,
+		event.WorkspaceID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("insert event: %w", err)

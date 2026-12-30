@@ -52,6 +52,9 @@ func (r *Runner) Run(ctx context.Context) error {
 // Schema drift quarantines the batch and leaves the cursor where it was.
 // Successful pages persist normalized cost rows with the committed batch.
 func (r *Runner) Execute(ctx context.Context, job Job) error {
+	stop := r.holdLease(ctx, job.ID)
+	defer stop()
+
 	kind, status, err := r.Jobs.Connection(ctx, job.ConnectionID)
 	if err != nil {
 		return err
@@ -124,9 +127,45 @@ func (r *Runner) failFetch(ctx context.Context, job Job, err error) error {
 		if after := limited.GetRetryAfter(); after > wait {
 			wait = after
 		}
+		if wait > 5*time.Minute {
+			wait = 5 * time.Minute
+		}
 		return r.Jobs.Retry(ctx, job, limited.Code(), err.Error(), wait)
 	}
 	return r.Jobs.Retry(ctx, job, "vendor_unavailable", err.Error(), backoff(job.Attempt))
+}
+
+func (r *Runner) lease() time.Duration {
+	if r.Lease > 0 {
+		return r.Lease
+	}
+	return 30 * time.Second
+}
+
+// holdLease refreshes lease_until while Execute is in flight. Without this,
+// a vendor call that outlives the lease can be claimed by another runner.
+func (r *Runner) holdLease(ctx context.Context, jobID string) func() {
+	lease := r.lease()
+	interval := lease / 3
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = r.Jobs.Heartbeat(ctx, jobID, lease)
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func (r *Runner) stopped(ctx context.Context, id string) (bool, error) {

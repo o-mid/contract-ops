@@ -28,7 +28,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.LogLevel != slog.LevelInfo {
 		t.Fatalf("LogLevel = %v, want info", cfg.LogLevel)
 	}
-	if cfg.CORSOrigin != "http://localhost:5173" {
+	if cfg.CORSOrigin != "http://localhost:3000" {
 		t.Fatalf("CORSOrigin = %q", cfg.CORSOrigin)
 	}
 	if cfg.ShutdownTimeout != 5*time.Second {

@@ -23,6 +23,39 @@ func TestMiddlewareLeavesTheEventFeedOpen(t *testing.T) {
 	}
 }
 
+func TestMiddlewareResolvesAnOptionalKeyOnTheEventFeed(t *testing.T) {
+	const secret = "co_known_secret_value_ok"
+	router := chi.NewRouter()
+	router.Use(Middleware(func(_ context.Context, got string) (string, error) {
+		if got != secret {
+			return "", ErrUnknownKey
+		}
+		return "ws_1", nil
+	}))
+	router.Get("/v1/events", func(writer http.ResponseWriter, request *http.Request) {
+		if WorkspaceID(request.Context()) != "ws_1" {
+			t.Errorf("workspace = %q", WorkspaceID(request.Context()))
+		}
+		writer.WriteHeader(http.StatusOK)
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+	request.Header.Set("Authorization", "Bearer "+secret)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+
+	bad := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+	bad.Header.Set("Authorization", "Bearer wrong-key-value")
+	rejected := httptest.NewRecorder()
+	router.ServeHTTP(rejected, bad)
+	if rejected.Code != http.StatusUnauthorized {
+		t.Fatalf("bad key status = %d", rejected.Code)
+	}
+}
+
 func TestMiddlewareRequiresAKnownKeyOnOtherRoutes(t *testing.T) {
 	const secret = "co_known_secret_value_ok"
 	router := testRouter(func(_ context.Context, got string) (string, error) {

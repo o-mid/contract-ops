@@ -101,16 +101,31 @@ func WithWorkspace(ctx context.Context, workspaceID string) context.Context {
 type Resolver func(ctx context.Context, secret string) (workspaceID string, err error)
 
 // Middleware requires a bearer key on routes that are not public.
-// The event feed is public because the browser EventSource cannot set Authorization.
+// The event feed stays reachable without a key because EventSource cannot
+// set Authorization. A key on that feed is optional: when present it is
+// resolved so the handler can include that workspace's connection events.
 func Middleware(resolve Resolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			secret, ok := bearer(request.Header.Get("Authorization"))
 			if public(request.URL.Path) {
-				next.ServeHTTP(writer, request)
+				if !ok || !eventFeed(request.URL.Path) {
+					next.ServeHTTP(writer, request)
+					return
+				}
+				workspaceID, err := resolve(request.Context(), secret)
+				if errors.Is(err, ErrUnknownKey) {
+					problem.Write(writer, http.StatusUnauthorized, "auth_invalid", "unknown api key")
+					return
+				}
+				if err != nil {
+					problem.Write(writer, http.StatusInternalServerError, "", "could not check api key")
+					return
+				}
+				next.ServeHTTP(writer, request.WithContext(WithWorkspace(request.Context(), workspaceID)))
 				return
 			}
 
-			secret, ok := bearer(request.Header.Get("Authorization"))
 			if !ok {
 				problem.Write(writer, http.StatusUnauthorized, "auth_invalid", "missing bearer token")
 				return
@@ -138,6 +153,10 @@ func public(path string) bool {
 	default:
 		return false
 	}
+}
+
+func eventFeed(path string) bool {
+	return path == "/v1/events" || path == "/v1/events/stream"
 }
 
 func bearer(header string) (string, bool) {

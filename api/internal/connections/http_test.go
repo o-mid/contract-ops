@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/o-mid/contract-ops/api/internal/activity"
 	"github.com/o-mid/contract-ops/api/internal/credentials"
 	"github.com/o-mid/contract-ops/api/internal/httpapi"
 	"github.com/o-mid/contract-ops/api/internal/platform/auth"
@@ -30,6 +31,66 @@ const (
 	badSecret     = "bad-credential-value"
 	rotatedSecret = "rotated-secret-value"
 )
+
+func TestPublicFeedHidesConnectionEventsFromOtherWorkspaces(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	if err := auth.NewStore(pool).EnsureBootstrap(ctx, testAPIKey); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := credentials.NewEnvKey(bytes.Repeat([]byte{3}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer := credentials.NewSealer(key)
+	store := NewStore(pool)
+	feed := activity.New(pool)
+	handler := httpapi.NewServer(feed, httpapi.Options{
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Authenticate: auth.Middleware(auth.NewStore(pool).Resolve),
+		Register:     NewHandler(NewService(store, sealer, StaticVerifier{})).Routes,
+	}).Handler()
+
+	created := call(t, handler, http.MethodPost, "/v1/connections", `{"kind":"fakevendor","name":"Tenant A","secret":"`+testSecret+`"}`, http.StatusCreated)
+	var conn Connection
+	if err := json.Unmarshal([]byte(created), &conn); err != nil {
+		t.Fatal(err)
+	}
+
+	public := httptest.NewRecorder()
+	handler.ServeHTTP(public, httptest.NewRequest(http.MethodGet, "/v1/events?connection_id="+conn.ID, nil))
+	if public.Code != http.StatusOK {
+		t.Fatalf("public status = %d body %s", public.Code, public.Body.String())
+	}
+	if strings.Contains(public.Body.String(), conn.ID) {
+		t.Fatal("public feed included a workspace connection event")
+	}
+
+	authed := call(t, handler, http.MethodGet, "/v1/events?connection_id="+conn.ID, "", http.StatusOK)
+	if !strings.Contains(authed, conn.ID) {
+		t.Fatal("authenticated feed omitted the workspace connection event")
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name) VALUES ('ws_other', 'Other')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO connections (id, workspace_id, kind, name, status)
+		VALUES ('conn_other', 'ws_other', 'fakevendor', 'Other', 'healthy')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO activity_events (id, source, type, status, occurred_at, correlation_id, connection_id, workspace_id)
+		VALUES ('evt_other', 'connections', 'connection.created', 'processed', now(), 'conn_other', 'conn_other', 'ws_other')`); err != nil {
+		t.Fatal(err)
+	}
+
+	cross := call(t, handler, http.MethodGet, "/v1/events?connection_id=conn_other", "", http.StatusOK)
+	if strings.Contains(cross, "conn_other") {
+		t.Fatal("workspace key saw another workspace connection event")
+	}
+}
 
 func TestRotateKeepsTheOldSecretWhenVerifyFails(t *testing.T) {
 	pool := testPool(t)

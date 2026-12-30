@@ -56,7 +56,7 @@ export function SettingsPage() {
           />
           <p className="text-xs text-slate-500">
             Defaults to <code className="text-slate-400">{getDefaultApiBaseUrl()}</code> or{" "}
-            <code className="text-slate-400">VITE_API_BASE_URL</code> at build time.
+            <code className="text-slate-400">NEXT_PUBLIC_API_BASE_URL</code> at build time.
           </p>
         </div>
 

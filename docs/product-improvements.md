@@ -4,7 +4,7 @@ This note captures a pass over Contract Ops in early 2026: what the repo already
 
 ## What the repo is
 
-Contract Ops is an **integrations control plane** with a **live activity console**. The Go API stores workspace connections, seals vendor credentials, and queues sync jobs. A worker claims those jobs and talks to connectors. Postgres holds state; the React console reads the **public** event feed over server-sent events (SSE).
+Contract Ops is an **integrations control plane** with a **live activity console**. The Go API stores workspace connections, seals vendor credentials, and queues sync jobs. A worker claims those jobs and talks to connectors. Postgres holds state. Without a key the console reads the public demo feed over SSE. With a key it polls the authenticated feed.
 
 Live deployments:
 
@@ -13,7 +13,7 @@ Live deployments:
 | API | https://api-production-4b82.up.railway.app |
 | Console | https://web-production-a614a.up.railway.app |
 
-Local: `make up`, then `npm run dev` → http://localhost:5173 (API on :8080).
+Local: `make up`, then `cd web && npm run dev` → http://localhost:3000 (API on :8080).
 
 ## Strengths today
 

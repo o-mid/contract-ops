@@ -17,6 +17,9 @@ import (
 const defaultLimit = 50
 const maxLimit = 100
 
+// ErrInvalidCursor means the client sent a page token this store cannot read.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -193,11 +196,11 @@ func decodeCursor(raw string) (*time.Time, string, error) {
 	}
 	parts := splitCursor(raw)
 	if len(parts) != 2 {
-		return nil, "", errors.New("invalid cursor")
+		return nil, "", ErrInvalidCursor
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
-		return nil, "", errors.New("invalid cursor")
+		return nil, "", ErrInvalidCursor
 	}
 	return &parsed, parts[1], nil
 }

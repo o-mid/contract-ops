@@ -60,8 +60,7 @@ func (c Connector) Fetch(ctx context.Context, cred connectors.Credential, window
 	if err != nil {
 		return connectors.Page{}, err
 	}
-	body, err := io.ReadAll(response.Body)
-	httpclient.Discard(response.Body)
+	body, err := httpclient.ReadBody(response.Body)
 	if response.StatusCode == http.StatusUnauthorized {
 		return connectors.Page{}, connectors.ErrRejected
 	}
@@ -192,5 +191,5 @@ func (e *vendorError) GetRetryAfter() time.Duration {
 	if err != nil {
 		return time.Second
 	}
-	return seconds
+	return httpclient.CapRetryAfter(seconds, 5*time.Minute)
 }

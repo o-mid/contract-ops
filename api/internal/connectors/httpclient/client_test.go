@@ -48,6 +48,50 @@ func TestDoRetries429ThenReturns200(t *testing.T) {
 	}
 }
 
+func TestDoCapsALongRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Retry-After", "999999")
+		writer.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+
+	var waited time.Duration
+	client := Client{
+		HTTP:        server.Client(),
+		MaxAttempts: 2,
+		Sleep: func(_ context.Context, wait time.Duration) error {
+			waited = wait
+			return nil
+		},
+	}
+	request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(context.Background(), request); err == nil {
+		t.Fatal("expected the attempt cap to fail")
+	}
+	if waited > MaxRetryAfter+MaxRetryAfter/2 {
+		t.Fatalf("waited %s, want at most %s plus jitter", waited, MaxRetryAfter)
+	}
+}
+
+func TestReadBodyRejectsAnOversizedVendorResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write(make([]byte, MaxBodyBytes+1))
+	}))
+	t.Cleanup(server.Close)
+
+	response, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBody(response.Body); err == nil {
+		t.Fatal("expected an oversized body to fail")
+	}
+}
+
 func TestDoStopsAfterTheAttemptCap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusInternalServerError)

@@ -15,7 +15,7 @@ import (
 
 const (
 	defaultPort       = "8080"
-	defaultCORSOrigin = "http://localhost:5173"
+	defaultCORSOrigin = "http://localhost:3000"
 )
 
 const defaultShutdownTimeout = 5 * time.Second
@@ -110,10 +110,10 @@ func originFromEnv() (string, error) {
 	raw = strings.TrimSpace(raw)
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("CORS_ORIGIN must be an origin like http://localhost:5173")
+		return "", fmt.Errorf("CORS_ORIGIN must be an origin like http://localhost:3000")
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
-		return "", fmt.Errorf("CORS_ORIGIN must be an origin like http://localhost:5173")
+		return "", fmt.Errorf("CORS_ORIGIN must be an origin like http://localhost:3000")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", fmt.Errorf("CORS_ORIGIN must use http or https")
