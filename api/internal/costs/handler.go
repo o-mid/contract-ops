@@ -2,6 +2,7 @@ package costs
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -31,9 +32,20 @@ func (h Handler) list(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	connectionID := request.URL.Query().Get("connection_id")
+	if len(connectionID) > 128 {
+		problem.Write(writer, http.StatusBadRequest, "", "connection_id is too long")
+		return
+	}
+	cursor := request.URL.Query().Get("cursor")
+	if len(cursor) > 512 {
+		problem.Write(writer, http.StatusBadRequest, "", "cursor is too long")
+		return
+	}
+
 	query := Query{
-		ConnectionID: request.URL.Query().Get("connection_id"),
-		Cursor:       request.URL.Query().Get("cursor"),
+		ConnectionID: connectionID,
+		Cursor:       cursor,
 	}
 	if raw := request.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -62,6 +74,10 @@ func (h Handler) list(writer http.ResponseWriter, request *http.Request) {
 
 	page, err := h.store.List(request.Context(), workspaceID, query)
 	if err != nil {
+		if errors.Is(err, ErrInvalidCursor) {
+			problem.Write(writer, http.StatusBadRequest, "", "invalid cursor")
+			return
+		}
 		problem.Write(writer, http.StatusInternalServerError, "", "could not list costs")
 		return
 	}

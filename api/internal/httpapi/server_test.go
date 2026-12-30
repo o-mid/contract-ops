@@ -68,6 +68,18 @@ func TestListEventsReturnsFilteredEvents(t *testing.T) {
 	}
 }
 
+func TestListEventsRejectsALongQuery(t *testing.T) {
+	server := newTestServer(events.NewStore(events.Fixtures()))
+	request := httptest.NewRequest(http.MethodGet, "/v1/events?q="+strings.Repeat("a", 201), nil)
+	response := httptest.NewRecorder()
+
+	server.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, response.Code)
+	}
+}
+
 func TestListEventsRejectsUnknownStatus(t *testing.T) {
 	server := newTestServer(events.NewStore(events.Fixtures()))
 	request := httptest.NewRequest(http.MethodGet, "/v1/events?status=unknown", nil)
