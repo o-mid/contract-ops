@@ -31,6 +31,7 @@ type Event struct {
 	OccurredAt    time.Time `json:"occurredAt"`
 	CorrelationID string    `json:"correlationId"`
 	ConnectionID  string    `json:"connectionId,omitempty"`
+	WorkspaceID   string    `json:"-"`
 }
 
 type Page struct {
@@ -46,6 +47,9 @@ type Query struct {
 	ConnectionID string
 	Cursor       string
 	Limit        int
+	// WorkspaceID is empty on the public feed. A resolved key adds that
+	// workspace's connection events to the demo fixtures.
+	WorkspaceID string
 }
 
 // Feed is the event list used by the HTTP handlers. The memory store backs
@@ -109,6 +113,9 @@ func (s *Store) List(_ context.Context, query Query) (Page, error) {
 			continue
 		}
 		if query.ConnectionID != "" && event.ConnectionID != query.ConnectionID {
+			continue
+		}
+		if !visibleTo(event, query.WorkspaceID) {
 			continue
 		}
 		if normalisedQuery != "" && !matches(event, normalisedQuery) {
@@ -194,6 +201,13 @@ func afterCursor(event Event, cursorTime time.Time, cursorID string) bool {
 		return event.ID < cursorID
 	}
 	return event.OccurredAt.Before(cursorTime)
+}
+
+func visibleTo(event Event, workspaceID string) bool {
+	if event.WorkspaceID == "" {
+		return true
+	}
+	return workspaceID != "" && event.WorkspaceID == workspaceID
 }
 
 func matches(event Event, query string) bool {

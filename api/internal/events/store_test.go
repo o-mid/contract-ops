@@ -6,6 +6,47 @@ import (
 	"time"
 )
 
+func TestStoreHidesAnotherWorkspaceEvent(t *testing.T) {
+	store := NewStore(nil)
+	_, err := store.Append(context.Background(), Event{
+		ID:            "evt_ws_a",
+		Source:        "connections",
+		Type:          "connection.created",
+		Status:        StatusProcessed,
+		OccurredAt:    time.Date(2026, 7, 21, 9, 0, 0, 0, time.UTC),
+		CorrelationID: "conn_a",
+		ConnectionID:  "conn_a",
+		WorkspaceID:   "ws_a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	public, err := store.List(context.Background(), Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if public.Total != 0 {
+		t.Fatalf("public total = %d", public.Total)
+	}
+
+	other, err := store.List(context.Background(), Query{WorkspaceID: "ws_b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Total != 0 {
+		t.Fatalf("other workspace total = %d", other.Total)
+	}
+
+	own, err := store.List(context.Background(), Query{WorkspaceID: "ws_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.Total != 1 || own.Events[0].ID != "evt_ws_a" {
+		t.Fatalf("own page = %+v", own)
+	}
+}
+
 func TestStoreListFiltersByStatusAndQuery(t *testing.T) {
 	store := NewStore(Fixtures())
 
