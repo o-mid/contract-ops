@@ -26,5 +26,5 @@ export type EventFilters = {
 
 export type EventsState =
   | { kind: "loading" }
-  | { kind: "ready"; page: EventPage; lastUpdated: Date; source?: "stream" }
+  | { kind: "ready"; page: EventPage; lastUpdated: Date; source?: "stream" | "poll" }
   | { kind: "error"; message: string };

@@ -11,7 +11,7 @@ export function App() {
   const { view, setView, filters, setFilters } = useUrlNavigation();
   const { settings } = useSettings();
   const deferredFilters = useDeferredValue(filters);
-  const events = useEvents(settings.apiBaseUrl, deferredFilters);
+  const events = useEvents(settings.apiBaseUrl, deferredFilters, settings.apiKey);
   const streamLive = events.state.kind === "ready";
 
   return (

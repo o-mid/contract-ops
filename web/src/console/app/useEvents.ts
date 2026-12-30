@@ -1,14 +1,15 @@
 "use client";
 
-// One EventSource per filter change. EventSource cannot set Authorization,
-// so this hook only calls the public feed.
+// Without a key, one EventSource per filter change reads the public demo feed.
+// EventSource cannot set Authorization, so a saved key switches this hook to
+// authenticated polling and includes that workspace's connection events.
 import { useCallback, useEffect, useState } from "react";
 import { eventsStreamUrl, getEvents, parseEventPage } from "../api/events";
 import type { EventFilters, EventsState } from "../domain/event";
 
 export type { EventsState };
 
-export function useEvents(apiBaseUrl: string, filters: EventFilters) {
+export function useEvents(apiBaseUrl: string, filters: EventFilters, apiKey = "") {
   const [state, setState] = useState<EventsState>({ kind: "loading" });
   const [retryToken, setRetryToken] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -17,6 +18,32 @@ export function useEvents(apiBaseUrl: string, filters: EventFilters) {
   useEffect(() => {
     let active = true;
     setState({ kind: "loading" });
+
+    if (apiKey.trim()) {
+      const load = async () => {
+        try {
+          const page = await getEvents(apiBaseUrl, filters, undefined, undefined, apiKey);
+          if (!active) {
+            return;
+          }
+          setState({ kind: "ready", page, lastUpdated: new Date(), source: "poll" });
+        } catch (error: unknown) {
+          if (!active) {
+            return;
+          }
+          const detail = error instanceof Error ? error.message : "Unable to load events";
+          setState({ kind: "error", message: detail });
+        }
+      };
+      void load();
+      const timer = window.setInterval(() => {
+        void load();
+      }, 2000);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }
 
     const source = new EventSource(eventsStreamUrl(apiBaseUrl, filters));
 
@@ -55,7 +82,7 @@ export function useEvents(apiBaseUrl: string, filters: EventFilters) {
     };
     // filters fields are listed explicitly so deferred query updates do not reconnect early.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- connectionId, query, status
-  }, [apiBaseUrl, query, status, connectionId, retryToken]);
+  }, [apiBaseUrl, apiKey, query, status, connectionId, retryToken]);
 
   const loadMore = useCallback(async () => {
     if (state.kind !== "ready" || !state.page.nextCursor || loadingMore) {
@@ -64,7 +91,7 @@ export function useEvents(apiBaseUrl: string, filters: EventFilters) {
 
     setLoadingMore(true);
     try {
-      const next = await getEvents(apiBaseUrl, filters, state.page.nextCursor);
+      const next = await getEvents(apiBaseUrl, filters, state.page.nextCursor, undefined, apiKey);
       setState((current) => {
         if (current.kind !== "ready") {
           return current;
@@ -85,7 +112,7 @@ export function useEvents(apiBaseUrl: string, filters: EventFilters) {
             nextCursor: next.nextCursor
           },
           lastUpdated: current.lastUpdated,
-          source: "stream"
+          source: current.source
         };
       });
     } catch (error: unknown) {
@@ -94,7 +121,7 @@ export function useEvents(apiBaseUrl: string, filters: EventFilters) {
     } finally {
       setLoadingMore(false);
     }
-  }, [apiBaseUrl, filters, loadingMore, state]);
+  }, [apiBaseUrl, apiKey, filters, loadingMore, state]);
 
   return {
     state,
